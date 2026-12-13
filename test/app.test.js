@@ -3,13 +3,22 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-test('main page renders built with care under the footer text', () => {
-  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
 
+test('main page renders built with care under the footer text', () => {
   assert.match(
     html,
-    /<footer class="site-footer">Made with care · Compliment Mirror<br \/>Built with care<\/footer>/
+    /<footer class="site-footer">\s*Made with care · Compliment Mirror<br \/>Built with care\b/
   );
+});
+
+test('main page footer links to the Streak Jar repository in a new tab', () => {
+  const footer = html.match(/<footer\b[^>]*>([\s\S]*?)<\/footer>/)?.[1];
+  const attributes = footer?.match(/<a\s+([^>]+)>Streak Jar'ı da dene<\/a>/)?.[1];
+
+  assert.ok(attributes, 'Expected the Streak Jar link in the footer');
+  assert.match(attributes, /(?:^|\s)href="https:\/\/github\.com\/hilalfnisanci\/streak-jar"/);
+  assert.match(attributes, /(?:^|\s)target="_blank"/);
 });
 
 function createElement(tagName) {
