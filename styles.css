@@ -107,6 +107,13 @@ h1 {
   }
 }
 
+.daily-compliment-count {
+  font-size: 0.875rem;
+  color: var(--color-muted);
+  margin-top: 0.75rem;
+  transition: color 0.3s ease;
+}
+
 .view-count {
   font-size: 0.875rem;
   color: var(--color-subtle);

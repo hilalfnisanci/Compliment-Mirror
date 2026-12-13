@@ -1,4 +1,5 @@
 const VIEW_COUNT_KEY = 'compliment_view_count';
+const DAILY_COUNT_KEY = 'compliments_seen_today';
 const VISITOR_COUNT_KEY = 'visitor_count';
 const RANDOM_BODY_BACKGROUND_KEY = '--bg-body-pastel';
 const ACTIVE_BODY_BACKGROUND_KEY = '--bg-body-current';
@@ -41,6 +42,8 @@ const COMPLIMENTS = [
 let currentIndex = null;
 let currentComplimentKey = null;
 let shortcutHandler = null;
+let pendingComplimentSwap = null;
+let dailyCount = null;
 
 if (typeof window !== 'undefined') {
   window.addEventListener('DOMContentLoaded', () => {
@@ -121,10 +124,12 @@ function renderInteractiveView() {
 
 const COMPLIMENT_FADE_MS = 350;
 
-function setComplimentText(text) {
+function setComplimentText(text, onDisplay) {
   if (typeof document === 'undefined') return;
   const el = document.getElementById('compliment');
   if (!el) return;
+
+  if (pendingComplimentSwap) pendingComplimentSwap();
 
   const win = typeof window !== 'undefined' ? window : null;
   const reduceMotion = !!(win && win.matchMedia && win.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -135,35 +140,38 @@ function setComplimentText(text) {
     typeof el.addEventListener === 'function'
   );
 
-  if (reduceMotion || !canTransition) {
-    el.textContent = text;
-    if (el.style) el.style.opacity = '';
-    return;
-  }
-
-  // Defer the swap until the fade-out transition has actually completed,
-  // not on the next animation frame. transitionend fires when opacity hits 0;
-  // the setTimeout is a safety net in case transitionend never fires
-  // (e.g. element detached, transition cancelled).
-  let swapped = false;
-  const swap = () => {
-    if (swapped) return;
-    swapped = true;
+  const animate = canTransition && !reduceMotion;
+  let timer;
+  const cleanup = () => {
+    pendingComplimentSwap = null;
+    if (!animate) return;
     if (typeof el.removeEventListener === 'function') {
       el.removeEventListener('transitionend', onEnd);
     }
+    if (typeof win.clearTimeout === 'function') win.clearTimeout(timer);
+  };
+  const swap = () => {
+    if (pendingComplimentSwap !== cleanup) return;
+    cleanup();
     el.textContent = text;
-    el.style.opacity = '1';
+    if (el.style) el.style.opacity = animate ? '1' : '';
+    if (onDisplay) onDisplay();
   };
   const onEnd = (event) => {
     if (event && event.propertyName && event.propertyName !== 'opacity') return;
     swap();
   };
 
+  pendingComplimentSwap = cleanup;
+  if (!animate) {
+    swap();
+    return;
+  }
+
+  // Wait for the fade-out, with a fallback if transitionend never fires.
   el.addEventListener('transitionend', onEnd);
   el.style.opacity = '0';
-
-  win.setTimeout(swap, COMPLIMENT_FADE_MS + 50);
+  timer = win.setTimeout(swap, COMPLIMENT_FADE_MS + 50);
 }
 
 function pickRandom(celebrate = false) {
@@ -177,7 +185,7 @@ function pickRandom(celebrate = false) {
   // Keep currentIndex in sync for built-in share links
   currentIndex = (chosen.sourceIndex !== undefined) ? chosen.sourceIndex : null;
 
-  setComplimentText(chosen.text);
+  setComplimentText(chosen.text, countDailyCompliment);
   renderStarRating(getRatings()[chosen.key] || 0);
   incrementViewCount();
   updateViewCountDisplay();
@@ -282,6 +290,42 @@ function renderComplimentHistory() {
     } else {
       section.removeAttribute('hidden');
     }
+  }
+}
+
+function countDailyCompliment() {
+  const now = new Date();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  const date = `${String(now.getFullYear()).padStart(4, '0')}-${month}-${day}`;
+  const store = getLocalStorageStore();
+  let count = dailyCount?.date === date ? dailyCount.count : 0;
+
+  if (store) {
+    try {
+      const saved = JSON.parse(store.getItem(DAILY_COUNT_KEY));
+      if (saved?.date === date && Number.isSafeInteger(saved.count) && saved.count >= 0) {
+        count = Math.max(count, saved.count);
+      }
+    } catch (e) {
+      // An unreadable daily record does not replace the in-page count.
+    }
+  }
+
+  count += 1;
+  dailyCount = { date, count };
+  if (store) {
+    try {
+      store.setItem(DAILY_COUNT_KEY, JSON.stringify(dailyCount));
+    } catch (e) {
+      // Keep in-page progress even when the daily record cannot be saved.
+    }
+  }
+
+  const el = document.getElementById('daily-compliment-count');
+  if (el) {
+    el.textContent = `${count} compliment${count === 1 ? '' : 's'} today`;
+    el.removeAttribute('hidden');
   }
 }
 

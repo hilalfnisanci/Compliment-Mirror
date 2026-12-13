@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const DAILY_COUNT_KEY = 'compliments_seen_today';
 
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
 
@@ -120,6 +121,7 @@ function createDocument() {
     'new-compliment-btn': createElement('button'),
     'share-btn': createElement('button'),
     compliment: createElement('p'),
+    'daily-compliment-count': createElement('p'),
     'share-feedback': createElement('p'),
     'recipient-name': createElement('input'),
     'view-count': createElement('p'),
@@ -152,6 +154,9 @@ function createDocument() {
   elements['collection-panel'].attributes['hidden'] = '';
   // add-compliment-form starts hidden
   elements['add-compliment-form'].attributes['hidden'] = '';
+  elements['daily-compliment-count'].setAttribute('hidden', '');
+  const complimentBox = createElement('div');
+  complimentBox.prepend = (child) => complimentBox.children.unshift(child);
 
   return {
     activeElement: null,
@@ -182,6 +187,9 @@ function createDocument() {
     },
     getElementById(id) {
       return elements[id] || null;
+    },
+    querySelector(selector) {
+      return selector === '.compliment-box' ? complimentBox : null;
     },
     createElement(tagName) {
       return createElement(tagName);
@@ -223,9 +231,10 @@ function createSessionStorage() {
   };
 }
 
-function loadAppAndDispatchDomReady({ search = '', initialTheme = null } = {}) {
+function loadAppAndDispatchDomReady({
+  search = '', initialTheme = null, localStorage = createLocalStorage(), windowOverrides = {}
+} = {}) {
   const document = createDocument();
-  const localStorage = createLocalStorage();
   const sessionStorage = createSessionStorage();
   global.sessionStorage = sessionStorage;
 
@@ -238,6 +247,7 @@ function loadAppAndDispatchDomReady({ search = '', initialTheme = null } = {}) {
   global.navigator = { clipboard: { writeText: () => Promise.resolve() } };
   global.location = { href: 'https://example.com/' };
   global.window = {
+    ...windowOverrides,
     location: { search },
     addEventListener(type, handler) {
       if (type === 'DOMContentLoaded') {
@@ -330,22 +340,16 @@ test('visitor counter pluralizes correctly on subsequent visits', () => {
   cleanupGlobals();
 });
 
-test('spacebar generates a new compliment in interactive mode', () => {
-  const document = createDocument();
-  const localStorage = createLocalStorage();
+test('startup and spacebar count displayed compliments, including across a same-day reload', (t) => {
+  t.after(cleanupGlobals);
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 15, 12) });
+  const random = t.mock.method(Math, 'random', () => 0);
+  const { app, document, localStorage } = loadAppAndDispatchDomReady();
+  const label = document.getElementById('daily-compliment-count');
+  assert.equal(label.hasAttribute('hidden'), false);
+  assert.equal(label.textContent, '1 compliment today');
 
-  global.document = document;
-  global.localStorage = localStorage;
-  global.navigator = { clipboard: { writeText: () => Promise.resolve() } };
-  global.location = { href: 'https://example.com/' };
-
-  const originalRandom = Math.random;
-  Math.random = () => 0;
-
-  const app = loadApp();
-  app.renderInteractiveView();
-
-  Math.random = () => 0.4;
+  random.mock.mockImplementation(() => 0.4);
   let prevented = false;
   document.dispatchEvent('keydown', {
     key: ' ',
@@ -362,12 +366,18 @@ test('spacebar generates a new compliment in interactive mode', () => {
   );
   assert.equal(localStorage.getItem('compliment_view_count'), '2');
   assert.equal(prevented, true);
+  assert.equal(label.textContent, '2 compliments today');
+  assert.deepEqual(JSON.parse(localStorage.getItem(DAILY_COUNT_KEY)), { date: '2026-01-15', count: 2 });
 
-  Math.random = originalRandom;
-  delete global.document;
-  delete global.localStorage;
-  delete global.navigator;
-  delete global.location;
+  const reloaded = loadAppAndDispatchDomReady({ localStorage });
+  assert.equal(reloaded.document.getElementById('daily-compliment-count').textContent, '3 compliments today');
+  assert.deepEqual(JSON.parse(localStorage.getItem(DAILY_COUNT_KEY)), { date: '2026-01-15', count: 3 });
+
+  // Simulate another tab writing a newer same-day total.
+  localStorage.setItem(DAILY_COUNT_KEY, JSON.stringify({ date: '2026-01-15', count: 5 }));
+  reloaded.document.getElementById('new-compliment-btn').listeners.click[0]();
+  assert.equal(reloaded.document.getElementById('daily-compliment-count').textContent, '6 compliments today');
+  assert.deepEqual(JSON.parse(localStorage.getItem(DAILY_COUNT_KEY)), { date: '2026-01-15', count: 6 });
 });
 
 test('spacebar is ignored while an input is focused', () => {
@@ -444,37 +454,26 @@ test('spacebar is ignored while a button is focused', () => {
   delete global.location;
 });
 
-test('shared view does not attach the document-level shortcut', () => {
-  const document = createDocument();
+test('shared view preserves the daily record and hides the label for valid and invalid links', (t) => {
+  t.after(cleanupGlobals);
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 15, 12) });
   const localStorage = createLocalStorage();
-
-  global.document = document;
-  global.localStorage = localStorage;
-  global.navigator = { clipboard: { writeText: () => Promise.resolve() } };
-  global.location = { href: 'https://example.com/' };
-  global.window = {
-    location: { search: '?c=1' },
-    addEventListener(type, handler) {
-      if (type === 'DOMContentLoaded') {
-        this.domReady = handler;
-      }
-    }
-  };
-
-  document.querySelector = () => ({ prepend() {} });
-  document.createElement = () => createElement('p');
-
-  loadApp();
-  global.window.domReady();
-
+  const record = JSON.stringify({ date: '2026-01-15', count: 3 });
+  localStorage.setItem(DAILY_COUNT_KEY, record);
+  const { app, document } = loadAppAndDispatchDomReady({ search: '?c=1&to=Sam', localStorage });
   assert.deepEqual(document.listeners.keydown || [], []);
+  assert.equal(document.getElementById('compliment').textContent, app.COMPLIMENTS[1]);
+  assert.equal(document.querySelector('.compliment-box').children[0].textContent, 'This compliment was made for Sam');
+  assert.equal(app.getComplimentHistory()[0].text, app.COMPLIMENTS[1]);
   assert.equal(localStorage.getItem('compliment_view_count'), '1');
+  assert.equal(document.getElementById('daily-compliment-count').hasAttribute('hidden'), true);
+  assert.equal(localStorage.getItem(DAILY_COUNT_KEY), record);
 
-  delete global.document;
-  delete global.localStorage;
-  delete global.navigator;
-  delete global.location;
-  delete global.window;
+  const invalid = loadAppAndDispatchDomReady({ search: '?c=invalid', localStorage });
+  assert.match(invalid.document.getElementById('compliment').textContent, /This link doesn't seem right/);
+  assert.equal(localStorage.getItem('compliment_view_count'), '1');
+  assert.equal(invalid.document.getElementById('daily-compliment-count').hasAttribute('hidden'), true);
+  assert.equal(localStorage.getItem(DAILY_COUNT_KEY), record);
 });
 
 test('generateRandomPastelColor returns a predictable pastel hsl value', () => {
@@ -940,6 +939,120 @@ test('setComplimentText updates synchronously when prefers-reduced-motion is set
 
   cleanupGlobals();
   delete global.window;
+});
+
+function loadWithControlledFade(t) {
+  t.after(cleanupGlobals);
+  const timers = [];
+  let reducedMotion = true;
+  const appPage = loadAppAndDispatchDomReady({
+    windowOverrides: {
+      matchMedia: () => ({ matches: reducedMotion }),
+      setTimeout: (callback) => timers.push(callback),
+    }
+  });
+  const { document } = appPage;
+  const text = document.getElementById('compliment');
+  const click = document.getElementById('new-compliment-btn').listeners.click[0];
+  return {
+    ...appPage,
+    text,
+    label: document.getElementById('daily-compliment-count'),
+    pick({ animate = true } = {}) {
+      reducedMotion = !animate;
+      click();
+      if (animate) {
+        const onEnd = text.listeners.transitionend.at(-1);
+        return {
+          end: () => onEnd({ propertyName: 'opacity', target: text }),
+          timeout: timers.at(-1)
+        };
+      }
+    }
+  };
+}
+
+test('only the latest interactive pick can commit and count, even after a synchronous replacement', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 15, 12) });
+  const random = t.mock.method(Math, 'random', () => 0);
+  const { app, text, label, localStorage, pick } = loadWithControlledFade(t);
+  const assertDisplay = (index, count, opacity) => {
+    assert.equal(text.textContent, app.COMPLIMENTS[index]);
+    assert.equal(text.style.opacity, opacity);
+    assert.equal(label.textContent, `${count} compliment${count === 1 ? '' : 's'} today`);
+    assert.deepEqual(JSON.parse(localStorage.getItem(DAILY_COUNT_KEY)), { date: '2026-01-15', count });
+  };
+  random.mock.mockImplementation(() => 0.2);
+  const a = pick();
+  random.mock.mockImplementation(() => 0.4);
+  const b = pick();
+  a.timeout();
+  assertDisplay(0, 1, '0');
+
+  b.end();
+  assertDisplay(10, 2, '1');
+  a.end();
+  b.timeout();
+  assertDisplay(10, 2, '1');
+
+  random.mock.mockImplementation(() => 0.6);
+  const c = pick();
+  random.mock.mockImplementation(() => 0.8);
+  pick({ animate: false });
+  assertDisplay(20, 3, '');
+  c.end();
+  c.timeout();
+  assertDisplay(20, 3, '');
+});
+
+test('daily count rolls over at local midnight during a pending fade, not at request time', (t) => {
+  const previousTZ = process.env.TZ;
+  process.env.TZ = 'America/New_York';
+  t.after(() => {
+    if (previousTZ === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTZ;
+  });
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-16T04:59:59.900Z') });
+  const random = t.mock.method(Math, 'random', () => 0);
+  const { app, text, label, localStorage, pick } = loadWithControlledFade(t);
+  random.mock.mockImplementation(() => 0.2);
+  pick({ animate: false });
+  random.mock.mockImplementation(() => 0.4);
+  const pending = pick();
+  assert.equal(text.textContent, app.COMPLIMENTS[5]);
+  assert.equal(label.textContent, '2 compliments today');
+  assert.deepEqual(JSON.parse(localStorage.getItem(DAILY_COUNT_KEY)), { date: '2026-01-15', count: 2 });
+
+  t.mock.timers.tick(350);
+  pending.timeout();
+  assert.equal(text.textContent, app.COMPLIMENTS[10]);
+  assert.equal(label.textContent, '1 compliment today');
+  assert.deepEqual(JSON.parse(localStorage.getItem(DAILY_COUNT_KEY)), { date: '2026-01-16', count: 1 });
+});
+
+test('daily count advances in memory when writes fail but the stored daily record is readable', (t) => {
+  t.after(cleanupGlobals);
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 15, 12) });
+  const random = t.mock.method(Math, 'random', () => 0);
+  const localStorage = createLocalStorage();
+  const record = JSON.stringify({ date: '2026-01-15', count: 3 });
+  localStorage.setItem(DAILY_COUNT_KEY, record);
+  const setItem = localStorage.setItem;
+  localStorage.setItem = (key, value) => {
+    if (key === DAILY_COUNT_KEY) throw new Error('Daily write failed');
+    setItem(key, value);
+  };
+
+  const { app, document } = loadAppAndDispatchDomReady({ localStorage });
+  const text = document.getElementById('compliment');
+  const label = document.getElementById('daily-compliment-count');
+  assert.equal(text.textContent, app.COMPLIMENTS[0]);
+  assert.equal(label.textContent, '4 compliments today');
+  random.mock.mockImplementation(() => 0.4);
+  document.getElementById('new-compliment-btn').listeners.click[0]();
+  assert.equal(text.textContent, app.COMPLIMENTS[10]);
+  assert.equal(label.textContent, '5 compliments today');
+  assert.equal(localStorage.getItem(DAILY_COUNT_KEY), record);
 });
 
 test('compliment history is silently ignored when sessionStorage is unavailable', () => {
