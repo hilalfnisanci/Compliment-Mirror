@@ -194,6 +194,10 @@ h1 {
   transition: color 0.3s ease;
 }
 
+.site-footer a {
+  color: var(--color-text);
+}
+
 .compliment-history {
   grid-area: sidebar;
   text-align: left;
