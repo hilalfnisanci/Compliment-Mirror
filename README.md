@@ -25,3 +25,4 @@ Contributions, ideas, and feedback are welcome. Open an issue to start a convers
 
 MIT
 <!-- merge-intent test 2026-12-14 -->
+<!-- no-card test 2026-12-14 -->
