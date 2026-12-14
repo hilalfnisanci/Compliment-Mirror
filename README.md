@@ -24,3 +24,4 @@ Contributions, ideas, and feedback are welcome. Open an issue to start a convers
 ## License
 
 MIT
+<!-- merge-intent test 2026-12-14 -->
